@@ -1,0 +1,382 @@
+@part Les pixels | Ce qu'est une image, et comment y trouver quelque chose.
+# image | L'image | Une image est un tableau
+lead: Ouvre une photo avec un éditeur de nombres : tu verras un tableau. Rien d'autre. Toute la vision consiste à tirer du sens de ces nombres.
+but: Lire, découper et modifier une image avec OpenCV et NumPy.
+prep: Les bases de Python.
+## Lignes, colonnes, couleurs
+Une image en couleurs est un tableau de forme `(hauteur, largeur, 3)`. Chaque nombre va de 0 (éteint) à 255 (au maximum).
+@sim hero
+Cette petite image fait 64 × 42 pixels. Essaie chaque traitement : ce sont les prochaines leçons.
+@code 01_image.py
+## Les trois pièges du premier jour
+- **BGR, pas RGB.** OpenCV range les couleurs dans l'ordre bleu, vert, rouge. Affichée avec Matplotlib sans conversion, une peau devient bleue : `cv2.cvtColor(img, cv2.COLOR_BGR2RGB)`.
+- **(ligne, colonne) ou (x, y) ?** NumPy veut `img[y, x]`. Les fonctions de dessin veulent `(x, y)`. L'axe $y$ descend.
+- **Le débordement.** En `uint8`, 250 + 10 fait **4** avec NumPy. OpenCV s'arrête à 255. Pour calculer, convertis d'abord en `float`.
+## Le gris n'est pas une moyenne
+= Y = 0{,}299\,R + 0{,}587\,V + 0{,}114\,B
+L'œil est bien plus sensible au vert qu'au bleu. Ces poids reproduisent sa perception.
+## Lire une caméra
+@snippet camera.py
+import cv2
+cap = cv2.VideoCapture(0)
+while True:
+    ok, img = cap.read()
+    if not ok:                                  # caméra débranchée
+        break
+    cv2.imshow("camera", img)
+    if cv2.waitKey(1) & 0xFF == ord("q"):       # sans waitKey, la fenêtre reste vide
+        break
+cap.release()
+cv2.destroyAllWindows()
+@end
+? Taille mémoire d'une image 1920 × 1080 en couleurs ? Et à 30 images par seconde ? | $1920\times1080\times3 = 6{,}2$ Mo. Par seconde : 187 Mo. D'où l'intérêt de réduire l'image avant de calculer.
+? `img[100:200, 50:300]` : quelle largeur et quelle hauteur ? | Hauteur 100, largeur 250. C'est une **vue** : la modifier modifie l'image. Utilise `.copy()` si tu veux l'éviter.
+# couleurs | Couleurs | Trouver une couleur malgré la lumière
+lead: Une balle rouge à l'ombre et une balle rouge au soleil ont des nombres très différents. Pourtant, c'est le même rouge. Il faut une description qui sépare la couleur de la lumière.
+but: Segmenter une couleur en HSV.
+prep: L'image.
+## Teinte, saturation, valeur
+@table Lettre | Sens | Dans OpenCV
+H, teinte | Quelle couleur ? Un angle sur une roue | 0 à **179** (degrés divisés par 2)
+S, saturation | Pure ou délavée ? | 0 à 255
+V, valeur | Claire ou sombre ? | 0 à 255
+@end
+Quand la lumière baisse, V descend, mais **H bouge à peine**.
+@sim hsv
+@code 02_couleurs.py
+@img img_couleurs.jpg | À gauche, la scène, de moins en moins éclairée. Au centre, le seuil en BGR : il oublie la balle sombre et accepte l'orange. À droite, le seuil en HSV.
+La balle de droite est presque trois fois plus sombre : (18, 16, 77) contre (46, 41, 208). Mais sa teinte passe seulement de 178 à 174.
+## Le rouge est à cheval sur zéro
+Sur la roue, le rouge est autour de 0, donc aussi de 179. Il faut **deux intervalles**, réunis par `|`. Et une moyenne de teintes se calcule comme une moyenne d'angles, jamais directement.
+> **Quand la teinte ment.** Si S ou V est très faible, la couleur est presque grise ou noire, et H devient du bruit. Mets toujours un minimum sur S et V.
+**Sur le terrain**, bloque l'exposition et la balance des blancs automatiques de la caméra : sinon, ce sont elles qui changent les couleurs.
+? Une balle verte a une teinte de 120° sur la roue. Quel H dans OpenCV ? | 60.
+? Moyenne des teintes 178 et 2 (échelle OpenCV) ? | 0, et pas 90 : en degrés, 356° et 4° entourent 0°.
+# seuillage | Seuillage | Séparer l'objet du fond
+lead: Noir ou blanc, objet ou fond. Un seuil suffit, à condition de bien le choisir, et parfois d'en choisir un par endroit.
+but: Choisir entre seuil fixe, Otsu et adaptatif.
+prep: L'image.
+## Otsu : laisser l'histogramme décider
+Si l'image contient un objet sombre sur un fond clair, son histogramme a **deux bosses**. Otsu essaie les 256 seuils et garde celui qui rend les deux groupes les plus différents, c'est-à-dire qui maximise
+= \sigma^2(t) = w_0\,w_1\,(\mu_0-\mu_1)^2
+où $w$ est la part de pixels de chaque groupe et $\mu$ leur gris moyen.
+## Quand la lumière est inégale
+@code 03_seuillage.py
+@img img_seuils.jpg | En haut : la page, puis Otsu. En bas : seuil fixe, puis seuil adaptatif.
+Otsu échoue ici, et ce n'est pas sa faute : l'encre à gauche est **plus claire** que le papier à droite. **Aucun** seuil unique ne peut marcher.
+Le seuil **adaptatif** compare chaque pixel à la moyenne de son voisinage. Deux réglages :
+- la **taille du voisinage** : plus grande que l'épaisseur du trait, plus petite que les variations de lumière ;
+- la **constante** $C$ : de combien il faut être plus sombre que ses voisins pour compter.
+? Otsu sur une image sans aucun objet. Que se passe-t-il ? | Il coupe quand même en deux, au milieu du bruit. Vérifie que les deux groupes sont vraiment différents avant de croire le résultat.
+? Tu contrôles l'éclairage de ta machine. Lequel choisir ? | Une lumière uniforme et un seuil fixe : le plus rapide et le plus prévisible. **Un bon éclairage vaut mieux que cent lignes de code.**
+# filtres | Filtres | Flouter, lisser, renforcer
+lead: Un filtre remplace chaque pixel par un mélange de ses voisins. Selon les poids, on efface le bruit, ou on révèle les bords.
+but: Choisir un filtre selon le bruit.
+prep: L'image.
+## La convolution
+On pose une petite grille de poids, le **noyau**, sur chaque pixel. On multiplie, on additionne, on écrit le résultat.
+@sim noyau
+@table Noyau | Effet
+Tous les poids à 1/9 | Flou simple
+Poids en cloche (gaussien) | Flou doux, sans artefact
+Centre positif, voisins négatifs, somme 1 | Netteté
+Positif d'un côté, négatif de l'autre, somme 0 | Bords
+@end
+La **somme des poids** dit tout : 1, la luminosité est conservée ; 0, une zone unie devient noire.
+## Quel filtre contre quel bruit ?
+@code 04_filtres.py
+- Contre le **sel et poivre** (pixels morts), la **médiane** écrase tout : 43 dB contre 29. Un pixel fou ne pèse rien dans une médiane.
+- Contre un bruit fin, tous se valent à peu près. Le **bilatéral** gagne, car il ne mélange que des voisins de couleur proche : il lisse **sans baver sur les bords**. Il est aussi le plus lent.
+> **Le PSNR** mesure la ressemblance avec l'image d'origine, en décibels. Il n'existe que si l'on possède l'image propre : d'où l'intérêt des images de synthèse.
+? Un noyau 3×3 rempli de 1, sans division. Que devient l'image ? | Neuf fois plus lumineuse : presque tout sature à 255.
+? Un flou gaussien 15×15 est trop lent. Une astuce ? | Il est **séparable** : une passe horizontale de 15, puis une verticale de 15. 30 multiplications au lieu de 225. OpenCV le fait déjà. On peut aussi réduire l'image.
+@part Les formes | Des bords, des objets, des mesures.
+# canny | Contours | Les bords, de Sobel à Canny
+lead: Un bord, c'est un endroit où l'image change vite. En mathématiques, « changer vite » s'appelle une dérivée.
+but: Comprendre les étapes de Canny et régler ses seuils.
+prep: Filtres.
+## La pente d'une image
+Le noyau de Sobel mesure la différence entre la droite et la gauche :
+= S_x = \begin{bmatrix}-1&0&1\\-2&0&2\\-1&0&1\end{bmatrix}
+Son frère $S_y$ fait la même chose de haut en bas. Ensemble, ils donnent la force du bord, $\sqrt{G_x^2+G_y^2}$, et sa direction.
+## Canny en quatre gestes
+- **Flouter**, car une dérivée amplifie le bruit.
+- **Mesurer** la pente avec Sobel.
+- **Amincir** : ne garder que le sommet de chaque crête, pour des lignes d'un pixel.
+- **Relier** avec deux seuils : au-dessus du haut, c'est un bord. Entre les deux, c'en est un seulement s'il **touche** un bord sûr.
+Le double seuil est la belle idée : une ligne peut faiblir sans se couper, et une tache isolée disparaît.
+@code 05_canny.py
+@img img_canny.jpg | L'image bruitée, Canny sans flou, Canny avec un flou 5×5. Mêmes seuils.
+Sans flou, 3000 morceaux : que du bruit. Avec, 13. **Le flou compte plus que les seuils.**
+Pour les seuils, garde un rapport de 1 à 2 ou 1 à 3 entre bas et haut.
+Regarde bien : deux balles orange n'apparaissent pas. Leur **gris** est presque celui du fond. Le passage en niveaux de gris a effacé la différence. Vérifie toujours l'image qui entre dans l'algorithme.
+? Pourquoi le noyau de Sobel met-il un 2 au milieu ? | Il combine une dérivée horizontale et un léger flou vertical (1, 2, 1), ce qui le rend moins sensible au bruit.
+? Comment trouver des droites dans une image de contours ? | Avec la transformée de Hough, `cv2.HoughLinesP` : chaque pixel vote pour toutes les droites qui passent par lui, et on garde celles qui ont le plus de voix.
+# formes | Formes | Nettoyer, compter, mesurer
+lead: Le masque est sale, les objets ont des trous. En deux opérations, il devient propre. Ensuite, quelques nombres suffisent à reconnaître une forme.
+but: Passer d'un masque à une liste d'objets mesurés.
+prep: Seuillage.
+## La morphologie
+On promène une petite forme sur le masque.
+@table Opération | Effet | Pour
+Érosion | Ronge les bords | Séparer deux objets qui se touchent
+Dilatation | Épaissit | Relier des morceaux
+Ouverture (érosion puis dilatation) | Enlève les petits points | Poussières
+Fermeture (dilatation puis érosion) | Bouche les petits trous | Reflets
+@end
+## Décrire un objet
+`findContours` donne le tour de chaque objet. On en tire :
+- l'**aire** et le **centre** : $c_x = m_{10}/m_{00}$, la moyenne des positions des pixels ;
+- la **circularité**, qui vaut 1 pour un disque et moins pour le reste :
+= C = \frac{4\pi\,\text{aire}}{\text{périmètre}^2}
+- le nombre de **sommets**, après simplification du contour ;
+- le rectangle orienté, qui donne largeur, longueur et angle.
+@code 06_formes.py
+@img img_formes.jpg | Avant et après nettoyage. Les noms viennent des mesures, pas d'un apprentissage.
+On passe de 2139 « objets » à 6, les bons.
+> **Attention au périmètre.** Sur des pixels, un bord bruité est plein de petites dents, et le périmètre gonfle. Le disque donne ici 0,89 et non 1. Mesure tes propres objets avant de choisir un seuil.
+? Circularité théorique d'un carré ? | $4\pi a^2/(4a)^2 = \pi/4 = 0{,}785$.
+? Deux pièces se touchent et sont comptées comme une seule. Deux idées ? | Éroder jusqu'à les séparer, puis compter. Ou la transformée de distance : chaque sommet correspond à une pièce (méthode du *watershed*).
+@part La géométrie | De l'image plate au monde réel.
+# perspective | Perspective | Redresser une image
+lead: Vue de travers, une feuille devient un trapèze. On ne peut rien y mesurer. Quatre points suffisent pour la remettre à plat.
+but: Calculer une homographie et mesurer en millimètres.
+prep: Formes.
+## Du plan au plan
+Tant que tout se passe sur un **plan** (une table, un sol, une page), le passage entre la photo et le plan est une **homographie**, une matrice 3×3 :
+= \begin{bmatrix}x'\\y'\\w\end{bmatrix} = H\begin{bmatrix}x\\y\\1\end{bmatrix},\qquad \text{point} = \left(\frac{x'}{w},\frac{y'}{w}\right)
+La division par $w$ fait tout : c'est elle qui rapetisse ce qui est loin. $H$ a 8 inconnues, chaque point en donne 2 : il en faut **4**, dont trois jamais alignés.
+@code 07_homographie.py
+@img img_homographie.jpg | La photo, puis la même feuille redressée.
+Sur la photo, la pièce ronde mesure 67 × 87 pixels. Redressée, 49,5 × 50 mm : juste au demi-millimètre. Et chaque pixel a maintenant une adresse en millimètres, celle qu'attend un bras robotisé.
+> **La limite.** Tout ce qui dépasse du plan est faux. Le dessus d'une boîte haute de 10 cm sera décalé et agrandi.
+? Plus de 4 points sont disponibles, un peu bruités. Que faire ? | Les utiliser tous avec `cv2.findHomography(..., cv2.RANSAC)` : l'erreur se moyenne, et les points faux sont écartés.
+? À quoi sert cela pour un robot mobile ? | À obtenir une vue de dessus du sol : la ligne ou la route y garde une largeur constante, et l'on peut mesurer sa courbure.
+# camera | La caméra | Le modèle de caméra et la calibration
+lead: Une caméra transforme des mètres en pixels. Pour faire le chemin inverse, il faut connaître ses défauts personnels.
+but: Utiliser le modèle à sténopé et réussir une calibration.
+prep: Perspective.
+## Le trou d'épingle
+Un objet de taille $T$ à la distance $Z$ apparaît sur $t$ pixels :
+= t = f\,\frac{T}{Z} \qquad u = f\frac XZ + c_x \qquad v = f\frac YZ + c_y
+$f$ est la **focale en pixels**, $(c_x, c_y)$ le centre optique. On les range dans la matrice $K$.
+@sim steno
+**Utilise-la tout de suite.** Si tu connais la taille d'un objet, une seule caméra donne sa distance : $Z = fT/t$.
+## La distorsion
+Un objectif grand angle courbe les droites. On le corrige par un polynôme en $r$, la distance au centre : $1 + k_1r^2 + k_2r^4$. Un $k_1$ négatif donne l'effet tonneau.
+## Calibrer
+On photographie un damier dont on connaît les cases. Le calcul cherche $K$ et la distorsion qui expliquent au mieux toutes les vues.
+@code 08_calibration.py
+**La première ligne est la leçon.** Avec 15 vues bien de face, l'erreur affichée est excellente (0,28 px) et la focale est **fausse d'un tiers**. De face, « un damier proche avec une petite focale » et « un damier loin avec une grande » donnent la même image. Il faut **pencher** le damier pour les distinguer.
+> **Bonne calibration :** 15 à 25 vues, inclinées de 20 à 45° dans tous les sens, le damier allant jusque dans les coins de l'image. Damier collé sur une planche rigide. Une petite erreur ne prouve rien à elle seule : contrôle avec un objet de taille connue.
+? Un panneau de 60 cm occupe 90 pixels, $f = 800$. À quelle distance ? | $800\times0{,}6/90 = 5{,}3$ m.
+? On réduit l'image de moitié. Que devient K ? | $f$, $c_x$ et $c_y$ sont divisés par 2. La distorsion ne change pas.
+# points | Points d'intérêt | Reconnaître un objet précis
+lead: Tu retrouves un livre sur un bureau même tourné et à moitié caché. Tu ne le compares pas pixel par pixel : tu reconnais des détails.
+but: Mettre en correspondance deux images et écarter les erreurs.
+prep: Perspective.
+## Trois temps
+@flow Détecter::des coins, faciles à retrouver | Décrire::une signature par point | Apparier::les signatures qui se ressemblent
+Pourquoi des **coins** ? Une zone unie est la même partout. Un bord glisse le long de lui-même. Un coin est unique dans toutes les directions.
+**ORB** décrit chaque point par 256 comparaisons (« ce pixel est-il plus clair que celui-là ? »), dans un repère tourné selon l'orientation du point. Comparer deux signatures revient à compter les bits différents : très rapide.
+## Deux filtres contre les erreurs
+- **Le test du rapport.** On garde une paire si la meilleure est nettement devant la deuxième (75 %). Un motif qui se répète est ambigu : on le jette.
+- **RANSAC.** On tire deux paires au hasard, on calcule le déplacement, on compte combien d'autres sont d'accord. On recommence des centaines de fois, et on garde le plus populaire. Les menteurs ne sont jamais d'accord entre eux.
+@code 09_points.py
+@img img_points.jpg | L'objet recherché, puis la scène, tourné de 35°, réduit, et caché en partie.
+94 paires sur 103 sont validées, et la rotation est exacte au dixième de degré.
+Combien de tirages ? Avec une proportion $p$ de bonnes paires et $n$ paires par tirage, pour être sûr à 99 % :
+= N = \frac{\ln(1-0{,}99)}{\ln(1-p^n)}
+Avec la moitié de mauvaises paires et $n = 4$ : 72 tirages seulement.
+## Suivre plutôt que retrouver
+Entre deux images d'une vidéo, tout bouge peu. Le **flot optique** (`cv2.calcOpticalFlowPyrLK`) cherche chaque point près de son ancienne place : bien plus rapide. C'est la base de l'odométrie visuelle.
+? Pourquoi ORB échoue-t-il sur une porte blanche ? | Pas de coins, pas de points. Il faut une texture, ou un marqueur.
+? 30 % de bonnes paires, $n = 4$. Combien de tirages ? | $\ln(0{,}01)/\ln(1-0{,}0081) \approx 566$.
+# profondeur | Profondeur | Voir en trois dimensions
+lead: Ferme un œil, puis l'autre : ton doigt saute, la montagne ne bouge pas. Ce saut mesure la distance.
+but: Prévoir la précision d'une caméra stéréo.
+prep: La caméra.
+## La disparité
+Deux caméras parallèles, écartées de $B$. Un point à la distance $Z$ se décale de $d$ pixels entre les deux images :
+= Z = \frac{f\,B}{d}
+Proche, grand décalage. Loin, presque rien. Et là est le problème. Une erreur $\delta$ sur $d$ donne
+= \Delta Z = \frac{Z^2}{fB}\,\delta
+**L'erreur grandit avec le carré de la distance.**
+@sim stereo
+@code 10_stereo.py
+À 1 m, un demi-pixel d'erreur coûte 7 mm. À 10 m, 70 cm.
+## Les choix
+- Écarter les caméras : plus précis au loin, aveugle de près.
+- Un mur uni n'a rien à apparier : pas de profondeur. Certaines caméras projettent un motif infrarouge pour y remédier.
+@table Technologie | Portée typique | Faiblesse
+Stéréo | 0,3 à 10 m | Surfaces unies
+Lumière structurée | 0,3 à 4 m | Plein soleil
+Temps de vol | 0,2 à 8 m | Reflets, vitres
+Réseau de neurones, une caméra | Large | L'échelle est estimée, pas mesurée
+@end
+? Un drone vole à 20 m, $f = 700$, $B = 10$ cm. Erreur pour 0,25 px ? | $400\times0{,}25/70 = 1{,}4$ m. Inutilisable : il faut écarter les caméras ou choisir un autre capteur.
+# apprentissage | Réseaux | Et les réseaux de neurones ?
+lead: Décris un chien avec des seuils et des contours. Impossible. Ici, on laisse un réseau apprendre. Mais il ne remplace pas tout le reste.
+but: Choisir entre méthode classique et réseau, et juger un détecteur.
+prep: Formes. La formation Machine Learning aide.
+## Quand choisir quoi
+@table Méthodes classiques | Réseau de neurones
+Objets simples, lumière maîtrisée | Objets variés, monde ouvert
+Mesures précises, géométrie | « Qu'est-ce que c'est ? »
+Aucune donnée d'entraînement | Des centaines d'exemples étiquetés
+Tourne sur un petit processeur | Demande souvent un accélérateur
+On sait pourquoi il échoue | Les erreurs surprennent
+@end
+Les bons systèmes **combinent** : un réseau trouve la pièce, la géométrie la mesure.
+## Trois tâches
+- **Classification** : qu'y a-t-il dans l'image ?
+- **Détection** : quoi, et **où** ? Une boîte et une confiance (famille YOLO).
+- **Segmentation** : quels pixels exactement ?
+## Juger une détection
+On compare la boîte trouvée à la vraie par leur recouvrement, l'**IoU** :
+= IoU = \frac{\text{aire commune}}{\text{aire totale couverte}}
+On compte souvent une détection comme juste au-dessus de 0,5. La **suppression des non-maxima** garde la meilleure boîte et efface celles qui la recouvrent trop : sans elle, chaque objet serait trouvé dix fois.
+## Entraîner sur tes images
+- 200 à 500 images par classe pour commencer, prises **dans les vraies conditions**.
+- Des images **sans** l'objet : elles apprennent à se taire.
+- Un réseau déjà entraîné, qu'on adapte.
+- Un jeu de test pris un autre jour, dans un autre lieu.
+- De l'augmentation (lumière, flou, rotation), mais réaliste : un texte ne se lit pas en miroir.
+> **Des visages, des plaques, des personnes** : ce sont des données personnelles. Demande l'accord, limite ce que tu gardes, et renseigne-toi sur la loi de ton pays.
+? Deux boîtes de 10×10 décalées de 5 en largeur. IoU ? | Commun : 50. Total : 150. IoU = 0,33.
+? 99 % en laboratoire, 60 % dans l'atelier. Première hypothèse ? | Les images d'entraînement ne ressemblent pas à celles de l'atelier : lumière, angle, fond, caméra. Collecte sur place.
+@part Projets | Voir, décider, agir.
+# projet1 | Tri de pièces | Projet 1 : trier des pièces sur un tapis
+lead: Disques, carrés, triangles, en trois couleurs, tournés n'importe comment, avec des taches et une lumière qui change. Le robot veut une réponse et une position, ou un aveu de doute.
+but: Construire une chaîne complète et mesurer son taux d'erreur.
+prep: Couleurs, Formes.
+## 1. La chaîne
+@flow HSV::la pièce est saturée, le tapis gris | Nettoyage::ouverture, fermeture | Forme::quelle part du cercle remplit-elle ? | Couleur::moyenne circulaire de la teinte | Décision::ou « doute »
+## 2. Une idée robuste pour la forme
+Compter les sommets marche sur de belles images. Sur des bords bruités, il est plus sûr de comparer l'aire de la pièce à celle du plus petit cercle qui l'entoure :
+@table Forme | Part du cercle remplie
+Disque | 1
+Carré | $2/\pi = 0{,}64$
+Triangle équilatéral | $\frac{3\sqrt3}{4\pi} = 0{,}41$
+@end
+Trois valeurs bien séparées, et insensibles à la rotation comme à la taille. **Cherche une mesure qui sépare largement, avant de peaufiner un seuil.**
+@code projet1_tri.py
+@img img_tri.jpg | Six des 300 images, avec la réponse et le centre trouvé.
+## 3. Lire le résultat
+299 justes, 1 mise de côté, 0 erreur. Le centre est trouvé à 0,1 mm en moyenne.
+La réponse « doute » est volontaire. Une pièce mise de côté coûte quelques secondes. Une pièce mal triée part chez le client.
+> Ces images sont **simulées**, plus sages que la réalité : pas de reflets brillants, pas de pièces qui se touchent. Refais la mesure sur 300 vraies photos avant de promettre un chiffre.
+## 4. Vers le robot
+Avec l'homographie de la leçon Perspective, le centre devient une position en millimètres. Si le tapis avance à 100 mm/s et que le calcul prend 50 ms, la pièce s'est déplacée de 5 mm : ajoute ce décalage.
+## 5. Travaux
+- Dessine deux pièces par image, puis fais-les se toucher.
+- Ajoute une quatrième couleur, l'orange. Où placer les frontières ?
+# projet2 | Suivi de ligne | Projet 2 : conduire avec une caméra
+lead: Trente fois par seconde : regarder, mesurer l'écart, tourner. Ici, la caméra est simulée avec sa vraie perspective, et le robot fait un tour complet de circuit.
+but: Fermer une boucle de commande sur une image.
+prep: Seuillage et Perspective. La formation Théorie de commande aide.
+## 1. Ce que voit le robot
+@img img_ligne.jpg | La caméra est à 15 cm du sol, inclinée de 35°. Lumière inégale et bruit compris.
+Pour chaque position du robot, le programme calcule l'homographie entre le sol et l'image, puis déforme le circuit. C'est exactement la leçon Perspective, à l'envers.
+## 2. Mesurer peu, mais bien
+On ne regarde qu'une **bande** au milieu de l'image. Plus haut, on voit loin, mais mal. Plus bas, on réagit trop tard. Dans cette bande : flou, Otsu, plus grand morceau, centre. L'écart va de −1 (à gauche) à +1.
+Et une question honnête : **y a-t-il vraiment une ligne ?** Otsu répond toujours quelque chose. On exige donc que la ligne soit nettement plus sombre que le sol.
+@code projet2_ligne.py
+## 3. Lire le résultat
+- `kp = 0,3` : trop mou. Il coupe les virages, à 15 cm de la ligne en moyenne, et la perd la moitié du temps.
+- `kp = 2` : 1 cm d'écart. Le terme dérivé améliore un peu.
+- À 0,8 m/s avec les mêmes gains, l'écart triple. En montant les gains, on revient à 1 cm. **Un réglage est valable pour une vitesse.**
+- Quand la ligne sort de l'image, le robot tourne du **dernier côté connu**. Sans cette mémoire, il serait perdu au premier virage serré.
+> **Ce que la simulation oublie :** le temps de calcul. Sur une petite carte, 50 à 100 ms de retard feront osciller le robot à 0,8 m/s. Mesure ce retard, puis ralentis ou allège le calcul.
+## 4. Travaux
+- Ajoute trois images de retard. Quelle vitesse maximale reste tenable ?
+- Regarde deux bandes, une proche et une lointaine, et ralentis quand elles diffèrent : un virage arrive.
+- Ajoute un carrefour. Comment choisir ?
+# projet3 | Accostage | Projet 3 : se garer devant une borne
+lead: Un robot doit s'arrêter à 30 cm d'une borne de recharge, bien en face. Un marqueur ArUco imprimé suffit à lui donner sa position complète. Presque trop beau : il y a un piège.
+but: Estimer une pose, comprendre son ambiguïté, et accoster.
+prep: La caméra. La formation Navigation aide pour les repères.
+## 1. De quatre coins à une position
+On connaît la taille du marqueur, donc la position de ses quatre coins. On voit où ils tombent dans l'image. `solvePnP` cherche la pose de la caméra qui explique ces quatre points. Il lui faut une caméra **calibrée**.
+@img img_accostage.jpg | Ce que voit le robot à 80 cm, de côté.
+@code projet3_accostage.py
+## 2. Une précision très inégale
+Regarde le premier tableau. À 2,5 m, la distance est connue à 4 cm près. Le **côté**, à 25 cm près ! Pourquoi ? De loin, tourner un peu autour du marqueur change à peine son image. La distance se lit sur la taille, le côté sur une déformation minuscule.
+## 3. Le piège : deux réponses
+Vu de loin, un carré penché à gauche ou à droite donne **presque la même image**. `solvePnP` a deux solutions, et choisit parfois la mauvaise : le robot se croit de l'autre côté.
+Trois versions de ce programme ont été nécessaires :
+- **Croire chaque image** : le robot zigzague et finit de travers.
+- **Garder la solution la plus proche de la précédente** : si la première était fausse, il s'y enferme, sûr de lui, et arrive **10 cm à côté**.
+- **Laisser les pixels trancher dès qu'ils le peuvent**, et ne suivre l'habitude qu'en cas de doute : de près, l'erreur se corrige toute seule.
+La troisième version arrive à quelques millimètres.
+## 4. Fusionner
+Entre deux images, l'odométrie prédit le mouvement. L'image corrige, avec un poids qui grandit en $1/d^2$ quand on s'approche : c'est l'esprit du filtre de Kalman. Avant de partir, le robot moyenne 25 images, immobile.
+Enfin, la commande ne vise jamais à plus de 0,35 rad du marqueur, pour qu'il **reste dans l'image**.
+## 5. Travaux
+- Mets quatre marqueurs sur la borne au lieu d'un. Que devient l'ambiguïté ?
+- Fausse la focale de 5 %. Quelle erreur sur la distance d'arrêt ?
+- Fais dériver l'odométrie de 5 %.
+@part Réviser | Pour l'examen et pour plus tard.
+# examen | Examen corrigé | Un sujet d'examen, corrigé
+lead: Une caméra au-dessus d'un convoyeur contrôle des rondelles. Cherche avant d'ouvrir.
+but: Enchaîner les méthodes du cours.
+prep: Toutes les leçons.
+## Le sujet
+Caméra 1280 × 960, focale 1600 pixels, à 80 cm du tapis, bien verticale. Rondelles d'acier de 30 mm de diamètre, percées d'un trou de 12 mm. Tapis noir, vitesse 0,2 m/s.
+? 1. Combien de pixels par millimètre ? Largeur de tapis visible ? | $1600/800 = 2$ px/mm. $1280/2 = 640$ mm.
+? 2. Diamètre d'une rondelle dans l'image ? Aire du métal en pixels ? | 60 px. $\pi(30^2-12^2) = 2375$ pixels.
+? 3. On tolère 0,2 mm d'erreur sur le diamètre. Est-ce réaliste ? | 0,2 mm = 0,4 px. Avec un contour au sous-pixel et un bon éclairage, oui, mais sans marge. Mieux vaut une focale plus longue.
+? 4. Temps de pose maximal pour un flou de moins d'un pixel ? | Un pixel = 0,5 mm. $0{,}5/200 = 2{,}5$ ms.
+? 5. Le métal brille par endroits et paraît noir ailleurs. Deux remèdes ? | Éclairage diffus (dôme), ou par l'arrière à travers un tapis clair : on voit alors une silhouette parfaite.
+? 6. Comment distinguer rondelle percée et rondelle pleine ? | Hiérarchie des contours : présence d'un contour intérieur, avec une aire d'environ $\pi\times12^2 = 452$ pixels.
+? 7. Il reste de petits points blancs dans le masque. Quelle opération ? Avec quelle taille ? | Une ouverture, avec un élément plus grand que les points et nettement plus petit que l'anneau, épais de 18 px : 5 ou 7.
+? 8. Une rondelle posée sur une autre apparaît à 61,5 px. À quelle hauteur ? | $Z = 1600\times30/61{,}5 = 780$ mm : 20 mm plus haut. La taille apparente trahit la hauteur.
+? 9. Taux de défauts 1 %. Le système signale 3 % des pièces et trouve 90 % des défauts. Sa précision ? | Sur 1000 : 10 défauts, 9 trouvés, 30 signalés. Précision 30 %. Acceptable si une seconde vérification suit.
+# memo | Formulaire | Formulaire et glossaire
+lead: L'essentiel, sur une page.
+but: Retrouver une fonction en dix secondes.
+prep: Rien.
+## Les fonctions
+@table Je veux | Fonction
+Lire, écrire | `cv2.imread`, `cv2.imwrite`
+Changer d'espace de couleur | `cv2.cvtColor`
+Masque par couleur | `cv2.inRange`
+Seuil | `cv2.threshold`, `cv2.adaptiveThreshold`
+Enlever le bruit | `cv2.medianBlur`, `cv2.GaussianBlur`
+Nettoyer un masque | `cv2.morphologyEx`
+Bords, droites, cercles | `cv2.Canny`, `cv2.HoughLinesP`, `cv2.HoughCircles`
+Objets | `cv2.findContours`, `cv2.connectedComponentsWithStats`
+Redresser | `cv2.getPerspectiveTransform`, `cv2.warpPerspective`
+Calibrer | `cv2.calibrateCamera`, `cv2.undistort`
+Points d'intérêt | `cv2.ORB_create`, `cv2.BFMatcher`
+Pose d'un objet connu | `cv2.solvePnP`
+Marqueurs | `cv2.aruco.ArucoDetector`
+@end
+## Les formules
+@table Sujet | Formule
+Taille apparente | $t = fT/Z$
+Stéréo | $Z = fB/d$
+Erreur stéréo | $Z^2\delta/(fB)$
+Circularité | $4\pi A/P^2$
+Recouvrement | commun / total
+Flou de bougé | vitesse × temps de pose
+@end
+## Quand ça ne marche pas
+@table Symptôme | Regarde d'abord
+Marche le matin, pas le soir | L'éclairage, l'exposition automatique
+Rien n'est trouvé | L'image **intermédiaire** : affiche chaque étape
+Couleurs étranges | BGR ou RGB ?
+Mesures fausses sur les bords | La distorsion
+Retard | La taille de l'image, la file d'attente de la caméra
+@end
+## Glossaire
+@table Mot | Sens | En anglais
+Seuillage | Séparer en noir et blanc | thresholding
+Noyau | Grille de poids d'un filtre | kernel
+Masque | Image des pixels retenus | mask
+Homographie | Passage d'un plan à un autre | homography
+Focale | Zoom de la caméra, en pixels | focal length
+Disparité | Décalage entre deux vues | disparity
+Pose | Position et orientation | pose
+Recouvrement | Aire commune sur aire totale | IoU
+@end
